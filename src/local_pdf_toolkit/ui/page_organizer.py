@@ -60,6 +60,29 @@ class PageGrid(QListWidget):
         )
         self.verticalScrollBar().valueChanged.connect(self.viewport_changed)
 
+    def visible_rows(self):
+        """Skip whole grid lines above the viewport, including after a jump."""
+        bounds = self.viewport().rect()
+        # Fixed-height wrapping cells can contain labels of different heights.
+        # Leave one full line of slack, then check exact intersections.
+        low, high = 0, self.count()
+        while low < high:
+            middle = (low + high) // 2
+            rect = self.visualItemRect(self.item(middle))
+            if rect.isEmpty():
+                low = 0
+                break
+            if rect.bottom() < bounds.top() - self.gridSize().height():
+                low = middle + 1
+            else:
+                high = middle
+        for row in range(low, self.count()):
+            rect = self.visualItemRect(self.item(row))
+            if rect.top() > bounds.bottom() + self.gridSize().height():
+                break
+            if rect.intersects(bounds):
+                yield row
+
     def changeEvent(self, event):
         super().changeEvent(event)
         if event.type() == QEvent.Type.FontChange:
@@ -122,6 +145,7 @@ class PageOrganizerControl(QWidget):
         self._pages = []
         self._history = []
         self._cache = OrderedDict()
+        self._rows_by_key = {}
         self._placeholder_icon = self._thumbnail_icon()
         self._failed = set()
         self._generation = 0
@@ -350,6 +374,7 @@ class PageOrganizerControl(QWidget):
         selected = set(selected)
         self.grid.blockSignals(True)
         self.grid.clear()
+        self._rows_by_key.clear()
         for row, page in enumerate(self._pages):
             name = Path(page["path"]).name
             label = f"{row + 1} · {name}\nSource page {page['page']}"
@@ -360,6 +385,7 @@ class PageOrganizerControl(QWidget):
             item.setData(Qt.ItemDataRole.AccessibleTextRole, label.replace("\n", ", "))
             item.setToolTip(label)
             key = self._key(page)
+            self._rows_by_key.setdefault(key, []).append(row)
             item.setIcon(self._cache.get(key) or self._placeholder_icon)
             self.grid.addItem(item)
             item.setSelected(row in selected)
@@ -382,21 +408,14 @@ class PageOrganizerControl(QWidget):
             if self.error_message:
                 return
             # Render visible cells only; no raster buffer scales with document length.
-            bounds = self.grid.viewport().rect()
-            candidates = []
-            visible = 0
-            for row in range(self.grid.count()):
-                if self.grid.visualItemRect(self.grid.item(row)).intersects(bounds):
-                    visible += 1
-                    if visible > CACHE_ITEMS:
-                        break
-                    key = self._key(self._pages[row])
-                    if key not in self._cache and key not in self._failed:
-                        candidates.append(key)
-                        break
-            if not candidates:
+            for visible, row in enumerate(self.grid.visible_rows()):
+                if visible >= CACHE_ITEMS:
+                    return
+                key = self._key(self._pages[row])
+                if key not in self._cache and key not in self._failed:
+                    break
+            else:
                 return
-            key = candidates[0]
             self._active = (self._generation, "thumbnail", key)
             args = self._prepared[key[0]], {"page": key[1], "rotation": key[2]}
         try:
@@ -484,12 +503,10 @@ class PageOrganizerControl(QWidget):
                     self._cache[key] = self._thumbnail_icon(pixmap)
                     while len(self._cache) > CACHE_ITEMS:
                         expired, _ = self._cache.popitem(last=False)
-                        for row, page in enumerate(self._pages):
-                            if self._key(page) == expired:
-                                self.grid.item(row).setIcon(self._placeholder_icon)
-                    for row, page in enumerate(self._pages):
-                        if self._key(page) == key:
-                            self.grid.item(row).setIcon(self._cache[key])
+                        for row in self._rows_by_key.get(expired, ()):
+                            self.grid.item(row).setIcon(self._placeholder_icon)
+                    for row in self._rows_by_key.get(key, ()):
+                        self.grid.item(row).setIcon(self._cache[key])
             self._remove(paths)
         self._schedule()
         self.idle.emit()
