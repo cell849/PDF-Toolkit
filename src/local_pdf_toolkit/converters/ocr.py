@@ -12,7 +12,12 @@ import threading
 import time
 from pathlib import Path
 
-from local_pdf_toolkit.converters.pdf_images import MAX_PAGES, MAX_PIXELS, PdfImagesConverter
+from local_pdf_toolkit.converters.pdf_images import (
+    MAX_PAGES,
+    MAX_PIXELS,
+    PdfImagesConverter,
+    page_selection,
+)
 from local_pdf_toolkit.core.contracts import ConverterSpec, OptionDefinition, Progress
 from local_pdf_toolkit.core.errors import ConversionError, ErrorCode
 from local_pdf_toolkit.core.formats import FileFormat
@@ -157,7 +162,14 @@ class OcrConverter:
                     "skip_existing_text",
                     "Keep pages with searchable text",
                     True,
-                    "Copy pages containing text; OCR only pages without text.",
+                    "Copy pages with text unless explicitly included below.",
+                ),
+                OptionDefinition(
+                    "force_pages",
+                    "Always OCR pages",
+                    "",
+                    "Optional, e.g. 2,4-6 for scans with digital headers. These pages become "
+                    "images with a new OCR layer. Leave blank for normal text detection.",
                 ),
             ),
             (
@@ -204,6 +216,13 @@ class OcrConverter:
                 "Use installed language codes such as eng or eng+fra "
                 "(letters, digits, underscores and hyphens; at most 128 characters).",
             )
+        forced = values["force_pages"].strip()
+        if not forced:
+            del values["force_pages"]
+        elif len(forced) > 1024:
+            raise ConversionError(ErrorCode.INVALID_OPTIONS, "OCR page range is too long.")
+        else:
+            page_selection(forced, MAX_PAGES)
         return values
 
     def convert(self, input_path, output_dir, options, progress, cancel_token):
@@ -215,6 +234,8 @@ class OcrConverter:
         name = f"{stem or 'document'}_searchable.pdf"
         try:
             with self._open(input_path) as source:
+                selection = options.get("force_pages")
+                forced = set(page_selection(selection, len(source))) if selection else set()
                 binary = find_tesseract()
                 if binary is None:
                     raise ConversionError(
@@ -241,7 +262,11 @@ class OcrConverter:
                     progress(Progress(0, len(source)))
                     for index, page in enumerate(source):
                         cancel_token.raise_if_cancelled()
-                        if options["skip_existing_text"] and page.get_text("text").strip():
+                        if (
+                            options["skip_existing_text"]
+                            and index not in forced
+                            and page.get_text("text").strip()
+                        ):
                             result.insert_pdf(source, from_page=index, to_page=index)
                         else:
                             self._ocr_page(page, result, binary, work, options, cancel_token)

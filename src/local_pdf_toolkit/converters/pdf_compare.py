@@ -65,9 +65,18 @@ class PdfComparisonConverter:
                 minimum=36,
                 maximum=144,
             ),
+            OptionDefinition(
+                "offset",
+                "Extra opening pages",
+                0,
+                "Use 1 for an extra cover in the second PDF, -1 for one in the first. "
+                "Opening pages are reported as unmatched.",
+                minimum=-199,
+                maximum=199,
+            ),
         ),
         (
-            "Compares corresponding page numbers, without page alignment or semantic guarantees.",
+            "Pairs pages by number with an optional manual offset. No automatic alignment.",
             "Visual comparison is rasterized and may miss details below its resolution/tolerance.",
             "Extracted text only; no OCR or layout reconstruction. Text excerpts are bounded.",
             "At most 200 pages and 120 million combined rendered pixels; larger jobs are rejected.",
@@ -94,7 +103,7 @@ class PdfComparisonConverter:
         return FileFormat.PDF
 
     def validate_options(self, options):
-        if set(options) - {"threshold", "dpi"}:
+        if set(options) - {"threshold", "dpi", "offset"}:
             raise ConversionError(ErrorCode.INVALID_OPTIONS, "Unknown comparison option.")
         values = {}
         for definition in self.spec.options:
@@ -119,7 +128,13 @@ class PdfComparisonConverter:
                     stack.enter_context(PdfImagesConverter(FileFormat.PNG)._open(path))
                     for path in paths
                 ]
-                count = max(map(len, sources))
+                offset = values["offset"]
+                first_start, second_start = max(-offset, 0), max(offset, 0)
+                if first_start >= len(sources[0]) or second_start >= len(sources[1]):
+                    raise ConversionError(
+                        ErrorCode.INVALID_OPTIONS, "Leave at least one pair of pages to compare."
+                    )
+                count = max(len(sources[0]) + second_start, len(sources[1]) + first_start)
                 if count > MAX_COMPARE_PAGES:
                     raise ConversionError(
                         ErrorCode.INVALID_INPUT, "PDF comparison supports at most 200 pages."
@@ -131,7 +146,11 @@ class PdfComparisonConverter:
                 progress(Progress(0, count))
                 for index in range(count):
                     cancel_token.raise_if_cancelled()
-                    pages = [source[index] if index < len(source) else None for source in sources]
+                    indices = (index - second_start, index - first_start)
+                    pages = [
+                        source[i] if 0 <= i < len(source) else None
+                        for source, i in zip(sources, indices, strict=True)
+                    ]
                     width = max(page.rect.width for page in pages if page is not None)
                     height = max(page.rect.height for page in pages if page is not None)
                     if not all(math.isfinite(value) and value > 0 for value in (width, height)):
@@ -183,8 +202,15 @@ class PdfComparisonConverter:
                                 else "no differences detected"
                             )
                             limited = first_limited or second_limited
+                            label = f"Page {index + 1}"
+                            if offset:
+                                numbers = [
+                                    str(i + 1) if p is not None else "-"
+                                    for i, p in zip(indices, pages, strict=True)
+                                ]
+                                label = f"First {numbers[0]} / Second {numbers[1]}"
                             row = (
-                                f"Page {index + 1}: {status}; {pixels:,} differing pixels"
+                                f"{label}: {status}; {pixels:,} differing pixels"
                                 + ("; page size changed" if resized else "")
                                 + ("; extracted text changed" if text_changed else "")
                                 + (
@@ -224,7 +250,9 @@ class PdfComparisonConverter:
                     progress(Progress(index + 1, count))
                 cancel_token.raise_if_cancelled()
                 introduction = [
-                    "PDF comparison: corresponding page numbers",
+                    f"PDF comparison: manual page offset {offset:+d}"
+                    if offset
+                    else "PDF comparison: corresponding page numbers",
                     f"First: {paths[0].name}",
                     f"Second: {paths[1].name}",
                     f"Pages: {len(sources[0])} / {len(sources[1])}. "
@@ -233,7 +261,7 @@ class PdfComparisonConverter:
                     "page pairs share a top-left origin.",
                     "Changed page pairs follow this summary; "
                     "complete page list is in the text report.",
-                    "No page alignment, OCR, semantic comparison or layout guarantees. "
+                    "No automatic alignment, OCR, semantic comparison or layout guarantees. "
                     "Rendering is capped at 1400 pixels per side.",
                     "No differences detected means only within these rendering and text limits.",
                 ]

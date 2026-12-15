@@ -650,6 +650,9 @@ def build_window(w):
         if w.files.currentItem() is not None
         else None,
     )
+    w.result_next = button("Use in…", w._use_saved_pdf)
+    w.result_next.setAccessibleName("Use saved PDF in another tool")
+    w.result_next.hide()
     w.result_compare = button("Compare", w._open_comparison)
     w.result_compare.setAccessibleName("Compare original and converted file")
     w.compare_button = w.result_compare
@@ -661,6 +664,7 @@ def build_window(w):
     w.result_metadata.hide()
     for control in (
         w.result_open,
+        w.result_next,
         w.result_metadata,
         w.result_compare,
         w.result_retry,
@@ -864,10 +868,14 @@ def matches_search(spec, text):
     aliases = {
         "pdf.to_jpeg": "jpg picture photo export extract pages render",
         "pdf.to_png": "picture photo export extract pages render",
-        "pdf.merge": "combine join concatenate",
+        "pdf.merge": "combine join concatenate scans",
+        "pdf.number": "number pages pagination numbering",
+        "pdf.compare": "diff differences versions revisions changes",
+        "pdf.organize_visual": "sort move rearrange reorder thumbnails",
+        "pdf.normalize_pages": "uniform paper a4 letter dimensions",
         "pdf.split": "separate extract pages",
         "pdf.compress": "shrink reduce smaller size optimize optimise",
-        "pdf.remove_metadata": "privacy clean erase author properties",
+        "pdf.remove_metadata": "privacy clean erase author properties gps location",
         "pdf.protect": "password encrypt lock security",
         "pdf.unlock": "password decrypt security",
         "pdf.redact": "black out hide sensitive erase privacy",
@@ -888,7 +896,9 @@ def matches_search(spec, text):
     if spec.operation_id.startswith("metadata."):
         words += " privacy clean remove erase author properties exif gps location"
     words = words.casefold()
-    return all(token in words for token in text.casefold().split())
+    tokens = text.casefold().split()
+    terms = [t for t in tokens if t not in {"a", "an", "the", "my", "make", "please"}]
+    return all(token in words for token in (terms or tokens))
 
 
 def search_score(spec, text):

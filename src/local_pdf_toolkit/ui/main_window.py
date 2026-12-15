@@ -193,6 +193,12 @@ class MainWindow(WorkspaceBehavior, QMainWindow):
         if self._ux_ready:
             index = self.files.currentRow()
             selected = self._results.get(index, ())
+            self.result_next.setVisible(
+                not self._active
+                and index not in self._failed
+                and len(outputs) == 1
+                and outputs[0].suffix.lower() == ".pdf"
+            )
             self.result_open.setVisible(bool(selected) and not self._active)
             self.result_open.setEnabled(bool(selected) and not self._active)
             self.result_open.setText("View report" if selected and not outputs else "Open result")
@@ -901,6 +907,10 @@ class MainWindow(WorkspaceBehavior, QMainWindow):
                 self._results[index] = (
                     (paths[position],) if self._tool_id == "file.rename_copies" else tuple(paths)
                 )
+                if position == 0:
+                    for output in paths:
+                        if output.suffix.lower() == ".pdf":
+                            self._saved_signatures[output] = self._signature(output)
                 configuration = dict(self._run_values)
                 configuration["_source_signature"] = self._signature(self._paths[index])
                 self._result_settings[(self._tool_id, self._paths[index])] = configuration

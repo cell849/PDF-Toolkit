@@ -35,6 +35,7 @@ class WorkspaceBehavior:
         self._pre_cancelled = set()
         self._run_values = None
         self._result_settings = {}
+        self._saved_signatures = {}
         self._requested_start = False
         self._probe_temp = tempfile.TemporaryDirectory(prefix="toolkit-inspection-")
         self._probe_jobs = JobController(self)
@@ -610,7 +611,7 @@ class WorkspaceBehavior:
             return (
                 f"Comparison saved · {self._display_bytes(output_size)}\n"
                 "Open the PDF for highlighted pages; the text report is in the output folder. "
-                "Pages are matched by page number. Originals unchanged."
+                "See the report for page matching. Originals unchanged."
             )
         sizes = [self._records.get(p, {}).get("bytes") for p in sources]
         before = sum(sizes) if sizes and all(isinstance(n, int) and n > 0 for n in sizes) else 0
@@ -620,6 +621,12 @@ class WorkspaceBehavior:
             change = f"{abs(delta):.1f}% {'smaller' if delta >= 0 else 'larger'}"
             text += f" · Original {self._display_bytes(before)} · {change}"
         if self._tool_id == "pdf.compress" and any(c.get("mode") == "rasterized" for c in configs):
+            if len(configs) == 1 and configs[0].get("target_value"):
+                from local_pdf_toolkit.core.sizing import target_bytes
+
+                if before or configs[0].get("target_unit") != "percent":
+                    limit = target_bytes(configs[0], before)
+                    text += f" · {output_size:,} bytes of {limit:,} allowed"
             text += "\nPages converted to images; selectable text, links and forms removed."
         elif self._tool_id == "image.compare_formats":
             try:
@@ -752,7 +759,7 @@ class WorkspaceBehavior:
                 0,
                 "Lossless — keeps text and vectors"
                 if lossless
-                else "Page images — selectable text and interactivity removed",
+                else "Page images — selectable text, links and forms will be lost",
             )
         for key, (editor, caption) in self._option_rows.items():
             visible = not (
@@ -783,6 +790,15 @@ class WorkspaceBehavior:
             parts.insert(0, "Save the reviewed thumbnail order as a new PDF")
         elif spec and spec.operation_id == "pdf.compare":
             parts.insert(0, "First PDF: original · Second PDF: revised")
+            offset = values.get("offset", 0)
+            if offset:
+                side = "second" if offset > 0 else "first"
+                parts.append(f"{abs(offset)} unmatched opening page(s) in {side} PDF")
+        elif spec and spec.operation_id == "pdf.ocr":
+            if not values.get("skip_existing_text", True):
+                parts.insert(0, "All pages will be rasterized and recognized")
+            elif values.get("force_pages", "").strip():
+                parts.insert(0, "Selected pages will be rasterized even if they contain text")
         elif spec and spec.input_mode == "multiple":
             parts.insert(0, f"Combine {len(self._paths)} files in listed order")
         elif len(self._paths) > 1:
@@ -1024,6 +1040,48 @@ class WorkspaceBehavior:
         else:
             self.options_section.open()
             self.options_widget.setFocus()
+
+    def _use_saved_pdf(self):
+        from PySide6.QtWidgets import QInputDialog
+
+        _, outputs = self._comparison_paths()
+        if self._active or len(outputs) != 1 or self.files.currentRow() in self._failed:
+            return
+        path = outputs[0]
+        if path.suffix.lower() != ".pdf":
+            return
+        choices = {
+            spec.label: (index, spec.operation_id)
+            for index, spec in enumerate(self._operations)
+            if spec.operation_id in {"pdf.compress", "pdf.number", "pdf.watermark", "pdf.ocr"}
+            and spec.operation_id != self._tool_id
+            and not self._contexts.get(spec.operation_id, ([],))[0]
+        }
+        if not choices:
+            self.statusBar().showMessage("Clear a destination tool’s file list first.")
+            return
+        label, accepted = QInputDialog.getItem(
+            self,
+            "Use saved PDF",
+            f"{path.name} — choose a tool with an empty file list",
+            sorted(choices),
+            0,
+            False,
+        )
+        if not accepted or self._active:
+            return
+        signature = self._saved_signatures.get(path)
+        if signature is None or self._signature(path) != signature or path.is_symlink():
+            self.statusBar().showMessage("Saved PDF changed or unavailable. Add it manually.")
+            return
+        index, tool = choices[label]
+        # An empty context suppresses automatic carryover of compatible originals.
+        self._contexts[tool] = ([], {}, set(), {})
+        self._context_values.pop(tool, None)
+        self._context_names.pop(tool, None)
+        self._records.pop(path, None)
+        self._select_tool(index)
+        self.add_paths([path])
 
     def _file_menu(self, position):
         item = self.files.itemAt(position)

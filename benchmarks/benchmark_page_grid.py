@@ -12,11 +12,11 @@ from local_pdf_toolkit.ui.page_organizer import PageGrid
 
 def full_scan(grid):
     bounds = grid.viewport().rect()
-    return [
-        row
-        for row in range(grid.count())
-        if grid.visualItemRect(grid.item(row)).intersects(bounds)
-    ]
+    rows = []
+    for row in range(grid.count()):
+        if grid.visualItemRect(grid.item(row)).intersects(bounds):
+            rows.append(row)
+    return rows
 
 
 def measure(lookup):
